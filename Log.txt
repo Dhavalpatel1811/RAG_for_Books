@@ -1,0 +1,122 @@
+1. i used 1000/150 over 200/20 because it was making sence of the chunks!
+"200/20 lost the speaker. 1000/150 kept the conversation together."
+
+2.it was about the search, we have a question "Where does Sherlock Holmes live?" it was enable to find the closest chunks!
+"Indirect, multi-chunk question. Keep as a hard test case."
+
+BOOK RAG LOG: The Adventures of Sherlock Holmes (Project Gutenberg, header/footer removed)
+Date started: 2026-12-11
+
+=== STEP 1: CHUNKING (RecursiveCharacterTextSplitter) ===
+200/20   -> chunks lose context. Example: chunk 101 ("importance... alone.") does not say who is speaking.
+1000/150 -> keeps conversations together, overlap repeats the last lines. 802 chunks.
+Decision: use 1000/150 for now. Compare with numbers at evaluation.
+Learned: sizes count characters, not tokens. Overlap is a maximum, not guaranteed.
+
+=== STEP 2: EMBEDDINGS ===
+Model: all-MiniLM-L6-v2, normalize_embeddings=True
+Shape: (802, 384) = 802 chunks x 384-number vectors
+To compare later: bge-small-en-v1.5, all-mpnet-base-v2
+Setup error: "from traitlets import Path" replaced pathlib.Path -> AttributeError. Fixed with "from pathlib import Path".
+
+=== STEP 3: RETRIEVAL (cosine similarity, top-k) ===
+Q: Where does Sherlock Holmes live?
+Top 3: chunk 522 (0.603), chunk 4 (0.599), chunk 475 (0.589)
+Evidence "lodgings in Baker Street" is in chunk 4 = rank 2. Rank 1 is a breakfast scene, not useful.
+Q: "221B" is in chunk 403 (goose and hat advert). Not in the top 5. Chunk is about a goose, the address is a small detail.
+Failure: indirect, multi-chunk question. Ideas: hybrid search, reranking.
+
+=== STEP 4: GENERATION (OpenAI gpt-4o-mini, max_tokens=300) ===
+PROMPT v1 (temperature 0.0, top_k 3)
+"You are a RAG based question answering assistant. Use the provided context to answer the user's question. If the answer is not contained within the context, say 'I don't know.'"
+ - Where does Sherlock Holmes live?  -> "Sherlock Holmes lives in lodgings on Baker Street."
+   chunks: 522, 4, 475
+ - What is Holmes's email address?   -> "I don't know."   chunks: 156, 422, 149
+ - Who is Professor Moriarty?        -> "I don't know."   chunks: 226, 61, 65
+ Weakness: no "only", no citations, no length rule.
+
+PROMPT v2 (temperature 0.3)
+Added: "Use the provided context only", "Do not create the answer from your own knowledge",
+citation after each fact like [Chunk 1], refusal sentence changed to
+'This information is not available in the Book.'
+ - Where does Holmes live? top_k=3  -> "Sherlock Holmes lives in lodgings in Baker Street. [Chunk 4]"
+ - Where does Holmes live? top_k=10 -> same fact + extra sentence about him remaining there "buried among his old books, while his friend had drifted away due to marriage and home-centered interests. [Chunk 4]"
+   Problems: wordy, and the extra sentence is muddled (it was Watson who drifted away).
+   Chunks k=10: 522, 4, 475, 351, 422, 149, 362, 27, 561, 493
+ Finding: extra chunks did not change the cited evidence (chunk 4). The model just wrote more.
+
+PROMPT v3 (v2 + "cite each fact separately" + "Answer only what was asked, in one or two sentences. Do not add any additional information.")
+ - Where does Holmes live? top_k=3  -> "Sherlock Holmes lives in lodgings in Baker Street.[Chunk 4]"
+ - Where does Holmes live? top_k=10 -> same answer.
+ Finding: the brevity rule fixed the wordiness. top_k=10 added nothing when evidence was at rank 2.
+
+=== LESSONS ===
+- Top-k: higher means better recall but more noise, cost and slower. Only helps if evidence ranks below k.
+- Temperature: low (0-0.3) for RAG. Set 0 during evaluation to remove randomness.
+- Citations let me verify each answer against the chunk.
+- Test questions where the model knows the answer but the book doesn't (Moriarty) to catch leakage. Moriarty passed on v1.
+
+=== NEXT ===
+Step 3 evaluation: 10 test questions, retrieval hit rate for k=3 vs k=10, then answer checks.
+
+
+EVAL BASELINE (10 questions, temperature 0, prompt v3, auto-check by key term)
+ top_k=3  -> 7/10. Fails: Q1 (wrong name from wrong chunk), Q5 (evidence rank 9), Q8 (irrelevant chunk answered)
+ top_k=10 -> 8/10. Q5 fixed. Q1 and Q8 still fail: retrieval misses the evidence, LLM answers from a chunk that doesn't answer.
+ Decision: TOP_K=10.
+ Finding: retrieval depends on wording (Q1 evidence rank: None / 13 / 6 / 2 across four phrasings).
+ Finding: keyword-matching "evidence" was too loose (Q6, chunk 388 names Henry Baker but says the owner is unknown).
+
+ 
+PROMPT v4 (strict: ONE chunk must directly state the answer + short exact quote), top_k=10, temp 0 -> 7/10 (v3 was 8/10)
+ Q1 still fails (quote from wrong scene looks valid). Q8 still fails (quote doesn't support the answer).
+ Q3 newly fails: over-refusal because the question's details were spread over chunks.
+ Finding: prompt rules can't fix retrieval misses. Strictness trades wrong answers for wrong refusals.
+ Decision: keep v3.
+ Prediction vs result: I predicted 9/10, got 7/10.
+
+ EXPERIMENT C: embedding model (retrieval only, 8 questions)
+ MiniLM-L6: hit@3 4/8, hit@10 5/8, 48s to encode
+ bge-small-en-v1.5: hit@3 3/8, hit@10 6/8, 110s
+ Mixed, one question difference is noise. Q8 ~random for both. Decision: keep MiniLM.
+
+ EXPERIMENT D: hybrid (BM25 + MiniLM, RRF k=60): hit@3 4/8, hit@10 6/8
+ Q8 keyword rank 2, semantic 358, hybrid 24. Fusion dilutes a method that is very sure.
+ Keyword search is noisy on generic words (Q2 1->3, Q7 2->5).
+
+ EXPERIMENT E: union (top-5 semantic + top-5 keyword, max 10 chunks)
+ retrieval: 6/8. Finds Q8 (RRF missed it), misses Q3 (RRF found it). Q1 still missed by both.
+ Next: full answer eval with union retrieval (baseline 8/10 with semantic top-10, prompt v3)
+
+ EXPERIMENT E (full answers, union retrieval): run was INVALID: prompt v4 was probably still active (answers had the "Evidence:" format).
+ Lesson: change one variable at a time, and verify the active prompt with print(SYSTEM_PROMPT).
+ Q8 passed with union retrieval (evidence chunk reached the LLM). Q1 still fails (3rd different wrong name).
+
+ EXPERIMENT E (valid rerun): prompt v3 + union(5 semantic + 5 keyword) -> 8/10
+ Q8 fixed, Q5 broke (evidence was semantic rank 9, union dropped ranks 6-10).
+ Q1 fails in every run: different wrong name each time. Known limitation.
+
+ EXPERIMENT F: semantic top-10 + 3 keyword extras (BM25), prompt v3 -> 9/10. Only Q1 fails.
+ Risk: tuned on the same 8 questions. Validate with 5 fresh questions.
+ Global questions ("summarise the book") are a RAG limit: fixes are map-reduce or per-story summary chunks.
+
+ FRESH TEST (5 unseen questions, semantic 10 + 3 keyword, prompt v3, auto-check by key words): 4/5
+ Old set: 9/10 -> small drop, expected after tuning on the old set. Sample too small to conclude.
+ Q2 (speckled band): auto-check FAIL, needs manual verdict (answer starts with the visible description).
+ Lesson: auto-check by key term gives false results, so verify by hand and move to RAGAS.
+
+ FRESH TEST corrected: 5/5. Q2 auto-check false FAIL ("serpent" not in my key-word list). Manual verdict PASS (imprecise: "associated with a serpent").
+Auto-check by key words = rough, so RAGAS comes later.
+
+CURRENT BEST CONFIG (basic RAG on Sherlock Holmes)
+ chunking: RecursiveCharacterTextSplitter 1000/150 (802 chunks)
+ embeddings: all-MiniLM-L6-v2, normalized
+ retrieval: semantic top-10 + 3 BM25 extras
+ LLM: gpt-4o-mini, temperature 0, max_tokens 300, prompt v3 (answer only from chunks, cite each fact, refusal sentence)
+ old set 9/10 (Q1 fails: key detail in a different chunk), fresh set 5/5
+ Known limits: wording-sensitive retrieval, global questions ("summarise the book") unsupported
+
+ REFACTOR (src/ files: config, ingest, retriever, generator, rag, evaluate)
+ Same config as notebook -> tuning set 9/10, fresh set 5/5. Reproduced.
+ Embeddings saved once (artifacts/), loaded at start instead of re-embedding.
+ Prediction: 9/10 and 5/5 -> correct.
