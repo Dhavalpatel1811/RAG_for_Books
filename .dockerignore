@@ -1,0 +1,8 @@
+.rag/
+.env
+.git/
+artifacts/
+__pycache__/
+*.ipynb
+.ipynb_checkpoints/
+Log.txt
