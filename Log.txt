@@ -120,3 +120,39 @@ CURRENT BEST CONFIG (basic RAG on Sherlock Holmes)
  Same config as notebook -> tuning set 9/10, fresh set 5/5. Reproduced.
  Embeddings saved once (artifacts/), loaded at start instead of re-embedding.
  Prediction: 9/10 and 5/5 -> correct.
+
+ API: FastAPI /ask + /health. RAG loaded once at startup (lifespan).
+ "Where does Holmes live?" -> correct, cites chunk 4, ~2.5s latency.
+ "hi" -> 422 from input validation, no LLM call.
+ Issues: response too heavy (full text for 13 chunks); Gutenberg footer in chunk 773.
+
+ 
+DATA CLEANING: removed Gutenberg header and footer (license/trademark text). Re-ran ingest + evaluate.
+
+DATA CLEANING: header + footer removed. 802 -> 773 chunks.
+ Tuning 9/10 (same). Fresh 4/5: Q4 retrieved the same chunks (ids shifted by 1), but the answer no longer named St. Clair.
+ Likely LLM variance at temperature 0, not cleaning. Lesson: run evals more than once.
+
+ Fresh Q4: same answer 3/3 runs -> not randomness. Chunk labels shifted by 1 after cleaning; the small prompt change flipped a borderline answer.
+Lesson: a pass that depends on tiny input changes is fragile, so find the root cause.
+
+Fresh Q4: 3 runs -> 2 identical, 1 different. Temperature 0 is NOT fully deterministic with OpenAI.
+
+Fresh Q4 root cause: the reveal chunk is after 366 and doesn't contain "Boone", so keyword evidence missed it.
+Retrieved chunks are about the mystery, not the solution -> retrieval miss (same pattern as Q1).
+
+Fresh Q4 confirmed: reveal is chunk 369 ("Mr. Neville St. Clair, of Lee"), not retrieved.
+It contains neither "Boone" nor "beggar". Same failure pattern as Q1.
+Ideas to test later: bigger chunks, reranking, query rewriting.
+
+DOCKER (option A: ingest at build time)
+ Image: 554MB content / 2.38GB on disk (CPU-only torch).
+ Container starts, loads 773 chunks, serves /ask on port 8000.
+ 0.0.0.0 = listen inside the container; open 127.0.0.1 from the browser.
+ OpenAI key passed at run time with --env-file, never in the image.
+
+ RAM: container uses ~590 MiB -> needs a 1 GB host. Render free (512 MB) too small.
+Choice of host: Cloud Run (scale to zero, free tier, card required) vs own PC + tunnel vs paid host.
+
+RATE LIMITING (slowapi, per IP) + daily cap 200. Tested with "2/minute": 3rd request -> 429, no OpenAI call.
+UI: one HTML page served by FastAPI at "/". Shows answer, cited evidence, friendly 429/422 messages.

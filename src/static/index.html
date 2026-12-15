@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ask Sherlock Holmes</title>
+<style>
+  body { font-family: Georgia, serif; max-width: 720px; margin: 40px auto; padding: 0 16px; color: #222; background: #faf7f0; }
+  h1 { margin-bottom: 4px; }
+  .sub { color: #666; margin-top: 0; }
+  form { display: flex; gap: 8px; margin: 24px 0; }
+  input { flex: 1; padding: 10px; font-size: 16px; border: 1px solid #bbb; border-radius: 6px; }
+  button { padding: 10px 18px; font-size: 16px; border: 0; border-radius: 6px; background: #3b2f2f; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; }
+  .answer { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 16px; white-space: pre-wrap; }
+  .error { color: #a00; }
+  details { margin-top: 12px; background: #fff; border: 1px solid #eee; border-radius: 8px; padding: 8px 12px; }
+  summary { cursor: pointer; font-weight: bold; }
+  .chunk { white-space: pre-wrap; font-size: 14px; color: #444; }
+  .meta { color: #888; font-size: 13px; margin-top: 8px; }
+  .examples button { background: #e8e1d3; color: #333; margin: 4px 4px 0 0; padding: 6px 10px; font-size: 14px; }
+</style>
+</head>
+<body>
+  <h1>Ask Sherlock Holmes</h1>
+  <p class="sub">Questions about <em>The Adventures of Sherlock Holmes</em>. Answers come only from the book, with the passages as evidence.</p>
+
+  <div class="examples">
+    <button type="button" onclick="ask('Where does Sherlock Holmes live?')">Where does Holmes live?</button>
+    <button type="button" onclick="ask('Who is Helen Stoner\'s stepfather?')">Helen Stoner's stepfather</button>
+    <button type="button" onclick="ask('What is Mr. Hatherley\'s profession?')">Hatherley's profession</button>
+  </div>
+
+  <form id="form">
+    <input id="q" placeholder="Ask a question about the book..." maxlength="500" required>
+    <button id="btn">Ask</button>
+  </form>
+
+  <div id="out"></div>
+
+<script>
+const form = document.getElementById("form");
+const input = document.getElementById("q");
+const btn = document.getElementById("btn");
+const out = document.getElementById("out");
+
+form.addEventListener("submit", e => { e.preventDefault(); ask(input.value); });
+
+async function ask(question) {
+  input.value = question;
+  btn.disabled = true;
+  out.textContent = "Thinking...";
+  try {
+    const res = await fetch("/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question })
+    });
+    const data = await res.json();
+    out.textContent = "";
+    if (!res.ok) {
+      const msg = res.status === 429 ? "You've reached the question limit. Please try again later."
+                : res.status === 422 ? "Please write a longer question."
+                : (data.detail || "Something went wrong.");
+      const p = document.createElement("p"); p.className = "error"; p.textContent = msg;
+      out.appendChild(p); return;
+    }
+    const ans = document.createElement("div"); ans.className = "answer"; ans.textContent = data.answer;
+    out.appendChild(ans);
+    for (const s of data.sources) {
+      const d = document.createElement("details");
+      const sum = document.createElement("summary"); sum.textContent = `Evidence: Chunk ${s.chunk_id}`;
+      const t = document.createElement("div"); t.className = "chunk"; t.textContent = s.text;
+      d.append(sum, t); out.appendChild(d);
+    }
+    const meta = document.createElement("p"); meta.className = "meta";
+    meta.textContent = `${data.model} · ${data.latency_ms} ms`;
+    out.appendChild(meta);
+  } catch {
+    out.innerHTML = '<p class="error">Could not reach the server.</p>';
+  } finally {
+    btn.disabled = false;
+  }
+}
+</script>
+</body>
+</html>

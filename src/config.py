@@ -36,3 +36,7 @@ USER_TEMPLATE = """Chunks:
 {context}
 
 Question: {question}"""
+
+# API limits
+RATE_LIMIT = "10/day"     # per user (IP address)
+DAILY_CAP = 200           # all users together
